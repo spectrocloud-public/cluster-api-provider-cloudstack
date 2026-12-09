@@ -17,6 +17,8 @@ limitations under the License.
 package utils
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -88,6 +90,46 @@ func (r *ReconciliationRunner) GetOrCreateAffinityGroup(
 	}
 }
 
+// MaxAffinityGroupNameLength is the longest affinity group name that is created unchanged.
+//
+// CloudStack answers a longer name with "Data truncation: Data too long for column 'name'", the group
+// never becomes ready and the worker is replaced by the health check forever (PCP-8207). A 185
+// character worker group name was accepted on a live deployment and a 212 character one was
+// rejected, so the column width lies in between and was not measured. Leaving every name up to the
+// smallest rejected length minus one alone avoids renaming a group that works today; names in
+// 186..211 are still rejected on a deployment whose column is narrower. Lower this to the measured
+// limit when a live measurement is available.
+const MaxAffinityGroupNameLength = 211
+
+// BoundAffinityGroupNameLength is how long a name is cut to once it is over MaxAffinityGroupNameLength.
+// It is the longest name known to be accepted, so a rewritten name does not depend on where the
+// unmeasured column width sits above 186.
+const BoundAffinityGroupNameLength = 185
+
+// affinityGroupNameHashLength is the number of hex characters of the legacy name hash kept in a
+// bounded name. Ten hex characters keep collisions negligible while leaving the readable prefix
+// almost intact.
+const affinityGroupNameHashLength = 10
+
+// BoundAffinityGroupName returns the name CAPC should create for the given legacy group name.
+//
+// A name up to MaxAffinityGroupNameLength is returned unchanged, so groups that work today keep
+// their name whether or not the machine carries a cloudstackAffinityRef. A longer name is lowercased,
+// cut to BoundAffinityGroupNameLength, and suffixed with a hash of the full name. Lowercasing first
+// matters: the name stored in cloudstackAffinityRef is the affinity group object's name, which is
+// lowercased, while GenerateAffinityGroupName builds a name containing "ProAffinity" or
+// "AntiAffinity". Without it a healed machine and a fresh machine in the same machine set would hash
+// to different names and land in different groups.
+func BoundAffinityGroupName(name string) string {
+	if len(name) <= MaxAffinityGroupNameLength {
+		return name
+	}
+	canonical := strings.ToLower(name)
+	sum := sha256.Sum256([]byte(canonical))
+	suffix := "-" + hex.EncodeToString(sum[:])[:affinityGroupNameHashLength]
+	return canonical[:BoundAffinityGroupNameLength-len(suffix)] + suffix
+}
+
 // The computed affinity group name relevant to this machine.
 func GenerateAffinityGroupName(csm infrav1.CloudStackMachine, capiMachine *clusterv1.Machine, capiCluster *clusterv1.Cluster) (string, error) {
 	managerOwnerRef := GetManagementOwnerRef(capiMachine)
@@ -99,9 +141,9 @@ func GenerateAffinityGroupName(csm infrav1.CloudStackMachine, capiMachine *clust
 	// If the machine's owner is KubeadmControlPlane or EtcdadmCluster, then we don't consider the name and UID of the
 	// owner, since there will only be one of each of those per cluster.
 	if managerOwnerRef.Kind == "KubeadmControlPlane" || managerOwnerRef.Kind == "EtcdadmCluster" {
-		return fmt.Sprintf("%s-%s-%sAffinity-%s-%s",
-			capiCluster.Name, capiCluster.UID, titleCaser.String(csm.Spec.Affinity), managerOwnerRef.Kind, csm.Spec.FailureDomainName), nil
+		return BoundAffinityGroupName(fmt.Sprintf("%s-%s-%sAffinity-%s-%s",
+			capiCluster.Name, capiCluster.UID, titleCaser.String(csm.Spec.Affinity), managerOwnerRef.Kind, csm.Spec.FailureDomainName)), nil
 	}
-	return fmt.Sprintf("%s-%s-%sAffinity-%s-%s-%s",
-		capiCluster.Name, capiCluster.UID, titleCaser.String(csm.Spec.Affinity), managerOwnerRef.Name, managerOwnerRef.UID, csm.Spec.FailureDomainName), nil
+	return BoundAffinityGroupName(fmt.Sprintf("%s-%s-%sAffinity-%s-%s-%s",
+		capiCluster.Name, capiCluster.UID, titleCaser.String(csm.Spec.Affinity), managerOwnerRef.Name, managerOwnerRef.UID, csm.Spec.FailureDomainName)), nil
 }

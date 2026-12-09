@@ -22,10 +22,12 @@ import (
 	"math/rand"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -138,16 +140,9 @@ func (r *CloudStackMachineReconciliationRunner) ConsiderAffinity() (ctrl.Result,
 		r.ReconciliationSubject.Spec.Affinity == "" { // No managed affinity.
 		return ctrl.Result{}, nil
 	}
-	var agName string
-	var err error
-
-	if r.ReconciliationSubject.Spec.AffinityGroupRef != nil {
-		agName = r.ReconciliationSubject.Spec.AffinityGroupRef.Name
-	} else {
-		agName, err = utils.GenerateAffinityGroupName(*r.ReconciliationSubject, r.CAPIMachine, r.CAPICluster)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
+	agName, err := r.affinityGroupName()
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Set failure domain name and owners.
@@ -169,6 +164,45 @@ func (r *CloudStackMachineReconciliationRunner) ConsiderAffinity() (ctrl.Result,
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// affinityGroupName returns the affinity group name this machine should use.
+//
+// A name carried in cloudstackAffinityRef is the group the machine was placed in, so it is kept as
+// is. The exception is a ref whose name is over CloudStack's limit and whose group never became
+// ready: CloudStack refused to create that group, so it never will, and the reference would retry
+// it forever while the health check replaces the machine (PCP-8207). The dead group object is
+// deleted and the bounded name is used instead. Machines replaced by the health check arrive
+// without a ref and take the bounded name straight from GenerateAffinityGroupName.
+func (r *CloudStackMachineReconciliationRunner) affinityGroupName() (string, error) {
+	ref := r.ReconciliationSubject.Spec.AffinityGroupRef
+	if ref == nil {
+		return utils.GenerateAffinityGroupName(*r.ReconciliationSubject, r.CAPIMachine, r.CAPICluster)
+	}
+	if len(ref.Name) <= utils.MaxAffinityGroupNameLength {
+		return ref.Name, nil
+	}
+
+	group := &infrav1.CloudStackAffinityGroup{}
+	key := client.ObjectKey{Namespace: ref.Namespace, Name: strings.ToLower(ref.Name)}
+	if key.Namespace == "" {
+		key.Namespace = r.ReconciliationSubject.Namespace
+	}
+	switch err := r.K8sClient.Get(r.RequestCtx, key, group); {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return "", err
+	case group.Status.Ready || group.Spec.ID != "":
+		// CloudStack did create this group, so the name is within its real limit after all.
+		return ref.Name, nil
+	default:
+		if err := r.K8sClient.Delete(r.RequestCtx, group); err != nil && !apierrors.IsNotFound(err) {
+			return "", err
+		}
+	}
+
+	r.ReconciliationSubject.Spec.AffinityGroupRef = nil
+	return utils.BoundAffinityGroupName(ref.Name), nil
 }
 
 // SetFailureDomainOnCSMachine sets the failure domain the machine should launch in.
