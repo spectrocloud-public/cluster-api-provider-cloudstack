@@ -259,9 +259,10 @@ docker-push-core-manifest: ## Push the fat manifest docker image.
 .PHONY: docker-push-manifest
 docker-push-manifest: ## Push the manifest image
 	@# Create multi-platform manifest from architecture-specific images
-	docker buildx imagetools create -t ${CONTROLLER_IMAGE}:${TAG} \
-		${CONTROLLER_IMAGE}-amd64:${TAG} \
-		${CONTROLLER_IMAGE}-arm64:${TAG}
+	@# docker manifest writes the final tag once; buildx imagetools create also writes each per-arch manifest to it, which immutable-tag registries reject.
+	docker manifest create --amend ${CONTROLLER_IMAGE}:${TAG} $(foreach arch,$(ALL_ARCH),${CONTROLLER_IMAGE}-$(arch):${TAG})
+	@for arch in $(ALL_ARCH); do docker manifest annotate --arch $${arch} ${CONTROLLER_IMAGE}:${TAG} ${CONTROLLER_IMAGE}-$${arch}:${TAG}; done
+	docker manifest push --purge ${CONTROLLER_IMAGE}:${TAG}
 
 ##@ Tilt
 ## --------------------------------------
