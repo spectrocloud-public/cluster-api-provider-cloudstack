@@ -93,17 +93,14 @@ func (r *ReconciliationRunner) GetOrCreateAffinityGroup(
 // MaxAffinityGroupNameLength is the longest affinity group name that is created unchanged.
 //
 // CloudStack answers a longer name with "Data truncation: Data too long for column 'name'", the group
-// never becomes ready and the worker is replaced by the health check forever (PCP-8207). A 185
-// character worker group name was accepted on a live deployment and a 212 character one was
-// rejected, so the column width lies in between and was not measured. Leaving every name up to the
-// smallest rejected length minus one alone avoids renaming a group that works today; names in
-// 186..211 are still rejected on a deployment whose column is narrower. Lower this to the measured
-// limit when a live measurement is available.
-const MaxAffinityGroupNameLength = 211
+// never becomes ready and the worker is replaced by the health check forever (PCP-8207). On
+// CloudStack 4.22 a 191 character name is accepted and a 192 character one is rejected, so every
+// name up to 191 is left alone and groups that work today are not renamed.
+const MaxAffinityGroupNameLength = 191
 
 // BoundAffinityGroupNameLength is how long a name is cut to once it is over MaxAffinityGroupNameLength.
-// It is the longest name known to be accepted, so a rewritten name does not depend on where the
-// unmeasured column width sits above 186.
+// It stays below MaxAffinityGroupNameLength so a rewritten name keeps headroom on a deployment whose
+// name column is narrower than the measured one.
 const BoundAffinityGroupNameLength = 185
 
 // affinityGroupNameHashLength is the number of hex characters of the legacy name hash kept in a
