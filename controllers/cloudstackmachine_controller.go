@@ -201,6 +201,8 @@ func (r *CloudStackMachineReconciliationRunner) affinityGroupName() (string, err
 		}
 	}
 
+	// Healing relies on cloudstackAffinityRef staying mutable in the CloudStackMachine webhook; the
+	// webhook test "allows cloudstackAffinityRef to be set, replaced and cleared" guards that.
 	r.ReconciliationSubject.Spec.AffinityGroupRef = nil
 	return utils.BoundAffinityGroupName(ref.Name), nil
 }
