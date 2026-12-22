@@ -17,6 +17,8 @@ limitations under the License.
 package utils
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -88,6 +90,47 @@ func (r *ReconciliationRunner) GetOrCreateAffinityGroup(
 	}
 }
 
+// MaxAffinityGroupNameLength is the longest affinity group name that is created unchanged.
+//
+// CloudStack answers a longer name with "Data truncation: Data too long for column 'name'", the group
+// never becomes ready and the worker is replaced by the health check forever (PCP-8207). On
+// CloudStack 4.22 a 191 character name is accepted and a 192 character one is rejected, so every
+// name up to 191 is left alone and groups that work today are not renamed.
+//
+// Verified on: CloudStack 4.22 (MySQL). 191 matches the utf8mb4 index prefix limit (767 / 4), so it
+// is a property of the database schema; re-measure on other versions or schemas before relying on it.
+const MaxAffinityGroupNameLength = 191
+
+// BoundAffinityGroupNameLength is how long a name is cut to once it is over MaxAffinityGroupNameLength.
+// It stays below MaxAffinityGroupNameLength so a rewritten name keeps headroom on a deployment whose
+// name column is narrower than the measured one. A deployment that rejects 185 characters needs both
+// constants lowered.
+const BoundAffinityGroupNameLength = 185
+
+// affinityGroupNameHashLength is the number of hex characters of the legacy name hash kept in a
+// bounded name. Ten hex characters keep collisions negligible while leaving the readable prefix
+// almost intact.
+const affinityGroupNameHashLength = 10
+
+// BoundAffinityGroupName returns the name CAPC should create for the given legacy group name.
+//
+// A name up to MaxAffinityGroupNameLength is returned unchanged, so groups that work today keep
+// their name whether or not the machine carries a cloudstackAffinityRef. A longer name is lowercased,
+// cut to BoundAffinityGroupNameLength, and suffixed with a hash of the full name. Lowercasing first
+// matters: the name stored in cloudstackAffinityRef is the affinity group object's name, which is
+// lowercased, while GenerateAffinityGroupName builds a name containing "ProAffinity" or
+// "AntiAffinity". Without it a healed machine and a fresh machine in the same machine set would hash
+// to different names and land in different groups.
+func BoundAffinityGroupName(name string) string {
+	if len(name) <= MaxAffinityGroupNameLength {
+		return name
+	}
+	canonical := strings.ToLower(name)
+	sum := sha256.Sum256([]byte(canonical))
+	suffix := "-" + hex.EncodeToString(sum[:])[:affinityGroupNameHashLength]
+	return canonical[:BoundAffinityGroupNameLength-len(suffix)] + suffix
+}
+
 // The computed affinity group name relevant to this machine.
 func GenerateAffinityGroupName(csm infrav1.CloudStackMachine, capiMachine *clusterv1.Machine, capiCluster *clusterv1.Cluster) (string, error) {
 	managerOwnerRef := GetManagementOwnerRef(capiMachine)
@@ -99,9 +142,9 @@ func GenerateAffinityGroupName(csm infrav1.CloudStackMachine, capiMachine *clust
 	// If the machine's owner is KubeadmControlPlane or EtcdadmCluster, then we don't consider the name and UID of the
 	// owner, since there will only be one of each of those per cluster.
 	if managerOwnerRef.Kind == "KubeadmControlPlane" || managerOwnerRef.Kind == "EtcdadmCluster" {
-		return fmt.Sprintf("%s-%s-%sAffinity-%s-%s",
-			capiCluster.Name, capiCluster.UID, titleCaser.String(csm.Spec.Affinity), managerOwnerRef.Kind, csm.Spec.FailureDomainName), nil
+		return BoundAffinityGroupName(fmt.Sprintf("%s-%s-%sAffinity-%s-%s",
+			capiCluster.Name, capiCluster.UID, titleCaser.String(csm.Spec.Affinity), managerOwnerRef.Kind, csm.Spec.FailureDomainName)), nil
 	}
-	return fmt.Sprintf("%s-%s-%sAffinity-%s-%s-%s",
-		capiCluster.Name, capiCluster.UID, titleCaser.String(csm.Spec.Affinity), managerOwnerRef.Name, managerOwnerRef.UID, csm.Spec.FailureDomainName), nil
+	return BoundAffinityGroupName(fmt.Sprintf("%s-%s-%sAffinity-%s-%s-%s",
+		capiCluster.Name, capiCluster.UID, titleCaser.String(csm.Spec.Affinity), managerOwnerRef.Name, managerOwnerRef.UID, csm.Spec.FailureDomainName)), nil
 }
