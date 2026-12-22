@@ -22,6 +22,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	gomega "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	infrav1 "sigs.k8s.io/cluster-api-provider-cloudstack/api/v1beta4"
 	dummies "sigs.k8s.io/cluster-api-provider-cloudstack/test/dummies/v1beta4"
 )
@@ -115,5 +116,18 @@ var _ = ginkgo.Describe("CloudStackMachine webhook", func() {
 				fmt.Sprintf(forbiddenFmt, "AffinityGroupIDs"),
 			),
 		)
+
+		// The controller clears and replaces cloudstackAffinityRef to heal a machine stuck on an
+		// affinity group CloudStack refused to create (PCP-8207), so the ref must stay mutable.
+		ginkgo.It("allows cloudstackAffinityRef to be set, replaced and cleared", func() {
+			dummies.CSMachine1.Spec.AffinityGroupRef = &corev1.ObjectReference{Kind: "CloudStackAffinityGroup", Name: "over-long-name"}
+			gomega.Ω(k8sClient.Update(ctx, dummies.CSMachine1)).Should(gomega.Succeed())
+
+			dummies.CSMachine1.Spec.AffinityGroupRef = &corev1.ObjectReference{Kind: "CloudStackAffinityGroup", Name: "bounded-name"}
+			gomega.Ω(k8sClient.Update(ctx, dummies.CSMachine1)).Should(gomega.Succeed())
+
+			dummies.CSMachine1.Spec.AffinityGroupRef = nil
+			gomega.Ω(k8sClient.Update(ctx, dummies.CSMachine1)).Should(gomega.Succeed())
+		})
 	})
 })

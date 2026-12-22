@@ -96,11 +96,15 @@ func (r *ReconciliationRunner) GetOrCreateAffinityGroup(
 // never becomes ready and the worker is replaced by the health check forever (PCP-8207). On
 // CloudStack 4.22 a 191 character name is accepted and a 192 character one is rejected, so every
 // name up to 191 is left alone and groups that work today are not renamed.
+//
+// Verified on: CloudStack 4.22 (MySQL). 191 matches the utf8mb4 index prefix limit (767 / 4), so it
+// is a property of the database schema; re-measure on other versions or schemas before relying on it.
 const MaxAffinityGroupNameLength = 191
 
 // BoundAffinityGroupNameLength is how long a name is cut to once it is over MaxAffinityGroupNameLength.
 // It stays below MaxAffinityGroupNameLength so a rewritten name keeps headroom on a deployment whose
-// name column is narrower than the measured one.
+// name column is narrower than the measured one. A deployment that rejects 185 characters needs both
+// constants lowered.
 const BoundAffinityGroupNameLength = 185
 
 // affinityGroupNameHashLength is the number of hex characters of the legacy name hash kept in a
